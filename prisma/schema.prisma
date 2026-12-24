@@ -1,0 +1,442 @@
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// ---- Auth (Better Auth) ----
+
+model User {
+  id            String   @id
+  name          String
+  email         String   @unique
+  emailVerified Boolean  @default(false)
+  image         String?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  sessions    Session[]
+  accounts    Account[]
+  members     Member[]
+  invitations Invitation[]
+}
+
+model Session {
+  id                   String   @id
+  expiresAt            DateTime
+  token                String   @unique
+  createdAt            DateTime @default(now())
+  updatedAt            DateTime @updatedAt
+  ipAddress            String?
+  userAgent            String?
+  activeOrganizationId String?
+  userId               String
+  user                 User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model Account {
+  id                    String    @id
+  accountId             String
+  providerId            String
+  userId                String
+  user                  User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  accessToken           String?
+  refreshToken          String?
+  idToken               String?
+  accessTokenExpiresAt  DateTime?
+  refreshTokenExpiresAt DateTime?
+  scope                 String?
+  password              String?
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+
+  @@index([userId])
+}
+
+model Verification {
+  id         String   @id
+  identifier String
+  value      String
+  expiresAt  DateTime
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  @@index([identifier])
+}
+
+/// A workspace.
+model Organization {
+  id        String   @id
+  name      String
+  slug      String   @unique
+  logo      String?
+  metadata  String?
+  createdAt DateTime
+
+  members       Member[]
+  invitations   Invitation[]
+  profile       WorkspaceProfile?
+  goals         Goal[]
+  progress      ChecklistProgress[]
+  balances      BalanceSnapshot[]
+  transactions  Transaction[]
+  budgetLines   BudgetLine[]
+  rounds        FundingRound[]
+  investors     Investor[]
+  capEntries    CapTableEntry[]
+  dataRoomItems DataRoomProgress[]
+  people        Person[]
+  openRoles     OpenRole[]
+  candidates    Candidate[]
+  onboarding    OnboardingTask[]
+  deadlines     Deadline[]
+  documents     LegalDocument[]
+}
+
+model Member {
+  id             String       @id
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  userId         String
+  user           User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  role           String
+  createdAt      DateTime
+
+  grants ModuleGrant[]
+
+  @@unique([organizationId, userId])
+  @@index([userId])
+}
+
+model Invitation {
+  id             String       @id
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  email          String
+  role           String?
+  status         String
+  expiresAt      DateTime
+  createdAt      DateTime     @default(now())
+  inviterId      String
+  inviter        User         @relation(fields: [inviterId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId])
+  @@index([email])
+}
+
+// ---- Workspace ----
+
+enum Stage {
+  idea
+  mvp
+  launch
+  growth
+}
+
+model WorkspaceProfile {
+  workspaceId String       @id
+  workspace   Organization @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  stage       Stage        @default(idea)
+  currency    String       @default("INR")
+}
+
+/// View access given to a member for a sensitive area.
+model ModuleGrant {
+  memberId String
+  member   Member @relation(fields: [memberId], references: [id], onDelete: Cascade)
+  area     String
+
+  @@id([memberId, area])
+}
+
+// ---- Goals ----
+
+enum GoalStatus {
+  on_track
+  at_risk
+  off_track
+  achieved
+  dropped
+}
+
+model Goal {
+  id              String       @id @default(cuid())
+  workspaceId     String
+  workspace       Organization @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  title           String
+  description     String?
+  module          String?
+  ownerId         String?
+  dueDate         DateTime?    @db.Date
+  status          GoalStatus   @default(on_track)
+  checklistItemId String?
+  createdAt       DateTime     @default(now())
+
+  keyResults KeyResult[]
+
+  @@unique([workspaceId, checklistItemId])
+  @@index([workspaceId])
+}
+
+model KeyResult {
+  id          String  @id @default(cuid())
+  workspaceId String
+  goalId      String
+  goal        Goal    @relation(fields: [goalId], references: [id], onDelete: Cascade)
+  title       String
+  unit        String?
+  startValue  Decimal @db.Decimal(20, 2)
+  targetValue Decimal @db.Decimal(20, 2)
+  /// Unused when `metric` is set: the value is read from the module.
+  currentValue Decimal @db.Decimal(20, 2)
+  metric       String?
+
+  updates KeyResultUpdate[]
+
+  @@index([workspaceId, goalId])
+}
+
+model KeyResultUpdate {
+  id          String    @id @default(cuid())
+  workspaceId String
+  keyResultId String
+  keyResult   KeyResult @relation(fields: [keyResultId], references: [id], onDelete: Cascade)
+  value       Decimal   @db.Decimal(20, 2)
+  note        String?
+  authorName  String
+  createdAt   DateTime  @default(now())
+
+  @@index([workspaceId, keyResultId])
+}
+
+model ChecklistProgress {
+  workspaceId String
+  workspace   Organization @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  itemId      String
+  completedAt DateTime     @default(now())
+  completedBy String
+
+  @@id([workspaceId, itemId])
+}
+
+// ---- Finance ----
+
+enum TransactionKind {
+  income
+  expense
+  /// Money raised or borrowed. Adds to cash but is not part of burn.
+  funding
+}
+
+model BalanceSnapshot {
+  workspaceId String
+  workspace   Organization @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  /// Closing balance at the end of this day.
+  date        DateTime     @db.Date
+  amountMinor BigInt
+  currency    String
+
+  @@id([workspaceId, date])
+}
+
+model Transaction {
+  id          String          @id @default(cuid())
+  workspaceId String
+  workspace   Organization    @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  date        DateTime        @db.Date
+  kind        TransactionKind
+  category    String
+  description String?
+  amountMinor BigInt
+  currency    String
+  createdAt   DateTime        @default(now())
+
+  @@index([workspaceId, date])
+}
+
+model BudgetLine {
+  id          String       @id @default(cuid())
+  workspaceId String
+  workspace   Organization @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  /// First day of the month.
+  month       DateTime     @db.Date
+  category    String
+  amountMinor BigInt
+  currency    String
+
+  @@unique([workspaceId, month, category])
+}
+
+// ---- Fundraising ----
+
+enum RoundStatus {
+  planned
+  open
+  closed
+}
+
+model FundingRound {
+  id          String       @id @default(cuid())
+  workspaceId String
+  workspace   Organization @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  name        String
+  targetMinor BigInt
+  currency    String
+  status      RoundStatus  @default(planned)
+  createdAt   DateTime     @default(now())
+
+  investors Investor[]
+
+  @@index([workspaceId])
+}
+
+enum InvestorStage {
+  lead
+  contacted
+  meeting
+  diligence
+  committed
+  passed
+}
+
+model Investor {
+  id           String        @id @default(cuid())
+  workspaceId  String
+  workspace    Organization  @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  roundId      String?
+  round        FundingRound? @relation(fields: [roundId], references: [id], onDelete: SetNull)
+  name         String
+  firm         String?
+  email        String?
+  stage        InvestorStage @default(lead)
+  amountMinor  BigInt?
+  currency     String
+  nextStep     String?
+  nextStepDate DateTime?     @db.Date
+  createdAt    DateTime      @default(now())
+
+  @@index([workspaceId])
+}
+
+model CapTableEntry {
+  id          String       @id @default(cuid())
+  workspaceId String
+  workspace   Organization @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  holderName  String
+  holderType  String
+  shareClass  String
+  shares      BigInt
+  createdAt   DateTime     @default(now())
+
+  @@index([workspaceId])
+}
+
+model DataRoomProgress {
+  workspaceId String
+  workspace   Organization @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  itemId      String
+
+  @@id([workspaceId, itemId])
+}
+
+// ---- Team ----
+
+model Person {
+  id                 String       @id @default(cuid())
+  workspaceId        String
+  workspace          Organization @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  name               String
+  title              String
+  type               String
+  email              String?
+  startDate          DateTime?    @db.Date
+  endDate            DateTime?    @db.Date
+  monthlySalaryMinor BigInt?
+  currency           String
+  createdAt          DateTime     @default(now())
+
+  onboarding OnboardingTask[]
+
+  @@index([workspaceId])
+}
+
+model OnboardingTask {
+  id          String       @id @default(cuid())
+  workspaceId String
+  workspace   Organization @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  personId    String
+  person      Person       @relation(fields: [personId], references: [id], onDelete: Cascade)
+  title       String
+  position    Int
+  done        Boolean      @default(false)
+
+  @@index([workspaceId, personId])
+}
+
+model OpenRole {
+  id          String       @id @default(cuid())
+  workspaceId String
+  workspace   Organization @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  title       String
+  status      String       @default("open")
+  createdAt   DateTime     @default(now())
+
+  candidates Candidate[]
+
+  @@index([workspaceId])
+}
+
+model Candidate {
+  id          String       @id @default(cuid())
+  workspaceId String
+  workspace   Organization @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  roleId      String
+  role        OpenRole     @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  name        String
+  email       String?
+  stage       String       @default("applied")
+  notes       String?
+  createdAt   DateTime     @default(now())
+
+  @@index([workspaceId, roleId])
+}
+
+// ---- Legal ----
+
+model Deadline {
+  id          String       @id @default(cuid())
+  workspaceId String
+  workspace   Organization @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  title       String
+  category    String
+  dueDate     DateTime     @db.Date
+  repeat      String       @default("none")
+  /// Day of month of the first due date, so month ends don't drift.
+  anchorDay   Int
+  notes       String?
+  completedAt DateTime?
+  createdAt   DateTime     @default(now())
+
+  @@index([workspaceId, dueDate])
+}
+
+model LegalDocument {
+  id           String       @id @default(cuid())
+  workspaceId  String
+  workspace    Organization @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  title        String
+  type         String
+  counterparty String?
+  signedDate   DateTime?    @db.Date
+  expiryDate   DateTime?    @db.Date
+  link         String?
+  notes        String?
+  createdAt    DateTime     @default(now())
+
+  @@index([workspaceId])
+}
