@@ -1,8 +1,8 @@
 # Startup Advisor
 
-Web app that helps founders run their startup: management modules for the core areas of the business, stage-based checklists of what to take care of, and a goal tracker that ties them together.
+Web app that helps founders in India run their startup: management modules for the core areas of the business, stage-based checklists of what to take care of, and a goal tracker that ties them together.
 
-**Status: not scaffolded yet.** Everything below is the agreed target. When reality diverges, update this file in the same change.
+**Status: v1 is built.** When the code and this file diverge, update this file in the same change.
 
 ## Product
 
@@ -28,9 +28,11 @@ Out of scope for v1 unless asked: AI-generated advice, billing, bank or accounti
 ## Stack
 
 - Next.js (App Router), React, TypeScript in strict mode
-- PostgreSQL with Prisma
-- Tailwind CSS and shadcn/ui
+- PostgreSQL with Prisma 7 (`@prisma/adapter-pg`, client generated into `src/generated/prisma`)
+- Tailwind CSS with a small set of our own components in `src/components/ui` (not shadcn/ui)
 - Better Auth, with its organization plugin for workspaces, members and invitations
+- Email over SMTP (nodemailer); `MAIL_DIR` writes mail to files in development
+- Deployed as a Docker image (`Dockerfile`), e.g. on Railway
 - Zod for validation
 - Vitest (unit and integration), Playwright (end-to-end)
 - npm, Node 22+
@@ -39,7 +41,7 @@ Next.js, Prisma and Better Auth change between major versions. Check the docs fo
 
 ## Commands
 
-Create these scripts when scaffolding, and keep the names:
+See `README.md` for setup. Tests add rows to `TEST_DATABASE_URL`; they never reset it.
 
 ```bash
 npm run dev          # start the dev server
@@ -49,6 +51,7 @@ npm run typecheck    # tsc --noEmit
 npm test             # Vitest
 npm run test:e2e     # Playwright
 npm run db:migrate   # create and apply a dev migration
+npm run db:deploy    # apply migrations (production)
 npm run db:seed      # load demo data
 ```
 
@@ -56,39 +59,44 @@ npm run db:seed      # load demo data
 
 ```
 prisma/                 schema, migrations, seed
-src/app/(auth)/         sign in, sign up, accept invitation
+src/app/(auth)/         sign in, sign up, password reset, accept invitation
+src/app/onboarding/     create a workspace
 src/app/w/[workspace]/  dashboard and one folder per module
-src/modules/<module>/   one per area: goals, guidance, finance, fundraising, team, legal
+src/modules/<module>/   goals, guidance, finance, fundraising, team, legal, workspace
   queries.ts            reads
   actions.ts            server actions (writes)
   schema.ts             Zod schemas
   logic.ts              pure calculations, no I/O
-  components/
-src/content/checklists/ checklist content, one typed file per stage
-src/components/ui/      shadcn/ui components
-src/lib/                db client, auth, permissions, money, dates
+src/content/            checklists (one file per stage) and data room list
+src/components/         shared UI; `action-form.tsx` wraps every server-action form
+src/lib/                db, auth, mail, permissions, workspace guard, money, dates, fields
+test/, src/**/*.test.ts integration and unit tests
 e2e/                    Playwright tests
 ```
 
-Modules may import another module's `queries.ts` and `logic.ts`, not its actions or components. Shared code goes in `src/lib` or `src/components`.
+Modules may import another module's `queries.ts` and `logic.ts`, not its actions. Shared code goes in `src/lib` or `src/components`.
 
 ## Rules
 
 ### Workspace isolation and permissions
 This is the most important rule: one startup must never see another's data.
 - Every table holding workspace data has a `workspaceId`, and every query filters on it, including lookups by id.
-- Every query and server action starts with the shared permission helper in `src/lib`, which checks the session, membership and role. Never trust a workspace id or role sent by the client.
-- Roles: **owner** (everything, including members and deletion), **admin** (edit all modules), **member** (edit goals and checklists; no access to finance, fundraising, salaries or the cap table unless granted).
+- Queries and pages start with `requireWorkspace` (`src/lib/workspace.ts`); server actions go through `runAction` (`src/lib/action.ts`). Never trust a workspace id or role sent by the client.
+- Ids referenced from a form (owner, round, role) must be checked to belong to the same workspace.
+- Finance figures are sensitive wherever they appear, including goal key results linked to a metric.
+- Roles: **owner** (everything, including members and deletion), **admin** (edit all modules), **member** (edit goals and checklists; no access to finance, fundraising, salaries or the cap table unless an owner grants view access; team and legal are read only, without pay, emails or candidates).
 - Enforce permissions on the server. Hiding a button is not enough.
 
 ### Data
+- The default currency is INR, locked once amounts exist. "Today" is the date in Asia/Kolkata.
 - Money is stored as integer minor units plus a currency code, never as a float. Don't add amounts in different currencies.
 - Equity and percentages use `Decimal`, never a float.
 - Store timestamps in UTC. Store due and filing dates as date-only values so they don't shift by time zone.
 - Change the schema only through Prisma migrations. Never edit a migration that has been merged.
 
 ### Calculations
-- Net burn = average monthly cash out minus cash in, over the last 3 full months.
+- Net burn = average monthly expenses minus income, over the last 3 full months. Money raised or borrowed (`funding`) adds to cash but is not part of burn.
+- Cash balance = latest recorded bank balance plus entries after its date.
 - Runway in months = cash balance / net burn. If net burn is zero or negative, show "not burning cash", not infinity or a negative number.
 - With less than 3 full months of data, use what exists and label the result an estimate.
 - Keep these in `logic.ts` with unit tests, and use the same function everywhere the number appears.
@@ -96,6 +104,7 @@ This is the most important rule: one startup must never see another's data.
 ### Guidance content
 - Checklist items have a stable `id`. Progress is stored against it, so never reuse or rename one.
 - Each item says what to do, why it matters and which module it relates to.
+- Don't add due dates, fees or thresholds to content without verifying them.
 - Legal, tax and financial items are general information, not professional advice. Show that notice in the UI, note where rules vary by country, and never invent deadlines or legal requirements.
 
 ### Code
@@ -113,13 +122,10 @@ This is the most important rule: one startup must never see another's data.
 - End-to-end tests cover: sign up and create a workspace, invite a member, create and update a goal, complete a checklist item.
 - Before calling work done, run `npm run lint`, `npm run typecheck` and `npm test`.
 
-## Build order
+## Not built yet
 
-1. Scaffold, database, auth, workspaces and roles
-2. Goals
-3. Guidance checklists
-4. Finance & runway
-5. Fundraising, Team & hiring, Legal & compliance
-6. Dashboard
+- Editing transactions, rounds (other than status), documents and deadlines (delete and re-add)
+- File uploads (documents are links)
+- AI advice, billing, bank or accounting integrations
 
-Finish one step, with tests, before starting the next.
+@AGENTS.md
